@@ -295,7 +295,9 @@ func piSessionDir(workDir string) string {
 	if err != nil {
 		return ""
 	}
-	encoded := "--" + strings.ReplaceAll(strings.TrimPrefix(absDir, "/"), "/", "-") + "--"
+	slashPath := filepath.ToSlash(absDir)
+	slashPath = strings.ReplaceAll(slashPath, ":", "")
+	encoded := "--" + strings.ReplaceAll(strings.TrimPrefix(slashPath, "/"), "/", "-") + "--"
 	return filepath.Join(homeDir, ".pi", "agent", "sessions", encoded)
 }
 

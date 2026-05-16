@@ -2,12 +2,15 @@ package opencode
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +29,10 @@ func (errWriter) Write(_ []byte) (int, error) {
 // When exitCode != 0, the script exits immediately with that code.
 func writeFakeModelsBin(t *testing.T, lines []string, exitCode int) string {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		return writeWindowsFakeOpencodeBin(t, lines, exitCode, "", "", "", "", "")
+	}
+
 	tmpDir := t.TempDir()
 	name := filepath.Join(tmpDir, "fake-opencode")
 
@@ -112,6 +119,10 @@ func writePersistentModelCacheWithSnapshot(t *testing.T, cachePath string, snaps
 
 func writeBlockingModelsBin(t *testing.T, gatePath string, lines []string) string {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		return writeWindowsFakeOpencodeBin(t, lines, 0, gatePath, "", "", "", "")
+	}
+
 	tmpDir := t.TempDir()
 	name := filepath.Join(tmpDir, "fake-opencode")
 
@@ -136,6 +147,10 @@ func writeBlockingModelsBin(t *testing.T, gatePath string, lines []string) strin
 
 func writeCountingModelsBin(t *testing.T, countPath, gatePath string, lines []string, requireEnvKey string, exitCode int) string {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		return writeWindowsFakeOpencodeBin(t, lines, exitCode, gatePath, countPath, requireEnvKey, "", "")
+	}
+
 	tmpDir := t.TempDir()
 	name := filepath.Join(tmpDir, "fake-opencode")
 
@@ -167,6 +182,122 @@ func writeCountingModelsBin(t *testing.T, countPath, gatePath string, lines []st
 		t.Fatal(err)
 	}
 	return name
+}
+
+func writeWindowsFakeOpencodeBin(t *testing.T, lines []string, exitCode int, gatePath, countPath, requireEnvKey, wantDeleteID, stderr string) string {
+	t.Helper()
+
+	tmpDir := t.TempDir()
+	name := filepath.Join(tmpDir, "fake-opencode.cmd")
+	linesJSON, err := json.Marshal(lines)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var body strings.Builder
+	body.WriteString("@echo off\r\n")
+	fmt.Fprintf(&body, "set \"CC_CONNECT_OPENCODE_HELPER=1\"\r\n")
+	fmt.Fprintf(&body, "set \"CC_CONNECT_OPENCODE_LINES=%s\"\r\n", base64.StdEncoding.EncodeToString(linesJSON))
+	fmt.Fprintf(&body, "set \"CC_CONNECT_OPENCODE_EXIT=%d\"\r\n", exitCode)
+	fmt.Fprintf(&body, "set \"CC_CONNECT_OPENCODE_GATE=%s\"\r\n", gatePath)
+	fmt.Fprintf(&body, "set \"CC_CONNECT_OPENCODE_COUNT=%s\"\r\n", countPath)
+	fmt.Fprintf(&body, "set \"CC_CONNECT_OPENCODE_REQUIRE_ENV=%s\"\r\n", requireEnvKey)
+	fmt.Fprintf(&body, "set \"CC_CONNECT_OPENCODE_DELETE_ID=%s\"\r\n", wantDeleteID)
+	fmt.Fprintf(&body, "set \"CC_CONNECT_OPENCODE_STDERR=%s\"\r\n", base64.StdEncoding.EncodeToString([]byte(stderr)))
+	fmt.Fprintf(&body, "\"%s\" -test.run=TestOpencodeFakeCLIHelper -- %%*\r\n", os.Args[0])
+	body.WriteString("exit /b %ERRORLEVEL%\r\n")
+
+	if err := os.WriteFile(name, []byte(body.String()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return name
+}
+
+func TestOpencodeFakeCLIHelper(t *testing.T) {
+	if os.Getenv("CC_CONNECT_OPENCODE_HELPER") != "1" {
+		return
+	}
+
+	args := helperArgsAfterDash()
+	if len(args) == 0 {
+		os.Exit(0)
+	}
+
+	switch args[0] {
+	case "models":
+		runOpencodeModelsHelper()
+	case "session":
+		runOpencodeSessionHelper(args)
+	default:
+		os.Exit(0)
+	}
+}
+
+func helperArgsAfterDash() []string {
+	for i, arg := range os.Args {
+		if arg == "--" {
+			return os.Args[i+1:]
+		}
+	}
+	return nil
+}
+
+func runOpencodeModelsHelper() {
+	if countPath := os.Getenv("CC_CONNECT_OPENCODE_COUNT"); countPath != "" {
+		count := 0
+		if data, err := os.ReadFile(countPath); err == nil {
+			count, _ = strconv.Atoi(strings.TrimSpace(string(data)))
+		}
+		_ = os.WriteFile(countPath, []byte(strconv.Itoa(count+1)), 0o644)
+	}
+
+	if gatePath := os.Getenv("CC_CONNECT_OPENCODE_GATE"); gatePath != "" {
+		for {
+			if _, err := os.Stat(gatePath); err == nil {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	if requireEnvKey := os.Getenv("CC_CONNECT_OPENCODE_REQUIRE_ENV"); requireEnvKey != "" {
+		if os.Getenv(requireEnvKey) == "" {
+			os.Exit(0)
+		}
+	}
+
+	exitCode, _ := strconv.Atoi(os.Getenv("CC_CONNECT_OPENCODE_EXIT"))
+	if exitCode != 0 {
+		os.Exit(exitCode)
+	}
+
+	var lines []string
+	if encoded := os.Getenv("CC_CONNECT_OPENCODE_LINES"); encoded != "" {
+		if data, err := base64.StdEncoding.DecodeString(encoded); err == nil {
+			_ = json.Unmarshal(data, &lines)
+		}
+	}
+	for _, line := range lines {
+		_, _ = os.Stdout.WriteString(line + "\n")
+	}
+	os.Exit(0)
+}
+
+func runOpencodeSessionHelper(args []string) {
+	if len(args) >= 3 && args[1] == "delete" {
+		if wantID := os.Getenv("CC_CONNECT_OPENCODE_DELETE_ID"); wantID != "" && args[2] != wantID {
+			_, _ = os.Stderr.WriteString("unexpected session id: " + args[2] + "\n")
+			os.Exit(1)
+		}
+		if encoded := os.Getenv("CC_CONNECT_OPENCODE_STDERR"); encoded != "" {
+			if data, err := base64.StdEncoding.DecodeString(encoded); err == nil && len(data) > 0 {
+				_, _ = os.Stderr.Write(append(data, '\n'))
+			}
+		}
+		exitCode, _ := strconv.Atoi(os.Getenv("CC_CONNECT_OPENCODE_EXIT"))
+		os.Exit(exitCode)
+	}
+	os.Exit(0)
 }
 
 func waitForModelsInPersistentCache(t *testing.T, cachePath string, want []string) {
@@ -547,13 +678,7 @@ func TestAvailableModels_ConfiguredFallbackUsesSnapshot(t *testing.T) {
 // TestAvailableModels_CustomCmdUsedForDiscovery verifies that a.cmd (not the
 // literal string "opencode") is used when running the models sub-command.
 func TestAvailableModels_CustomCmdUsedForDiscovery(t *testing.T) {
-	tmpDir := t.TempDir()
-	customBin := filepath.Join(tmpDir, "my-ai-cli")
-	script := "#!/bin/sh\nif [ \"$1\" = \"models\" ]; then\nprintf '%s\\n' 'custom/model-a'\nfi\n"
-	if err := os.WriteFile(customBin, []byte(script), 0755); err != nil {
-		t.Fatal(err)
-	}
-
+	customBin := writeFakeModelsBin(t, []string{"custom/model-a"}, 0)
 	a := &Agent{cmd: customBin, activeIdx: -1}
 	got := a.AvailableModels(context.Background())
 	if len(got) != 1 || got[0].Name != "custom/model-a" {
@@ -1168,6 +1293,10 @@ func TestAvailableModels_IgnoresPersistentCacheForWorkDirMismatch(t *testing.T) 
 // If wantID is non-empty the script validates the session ID matches.
 func writeFakeDeleteBin(t *testing.T, wantID string, exitCode int, stderr string) string {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		return writeWindowsFakeOpencodeBin(t, nil, exitCode, "", "", "", wantID, stderr)
+	}
+
 	tmpDir := t.TempDir()
 	name := filepath.Join(tmpDir, "fake-opencode")
 

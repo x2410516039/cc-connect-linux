@@ -2,11 +2,13 @@ package core
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,11 +21,11 @@ func boolPtr(v bool) *bool { return &v }
 func TestNewHookManager_ValidatesConfig(t *testing.T) {
 	hooks := []HookConfig{
 		{Event: "message.received", Type: "command", Command: "echo ok"},
-		{Event: "", Type: "command", Command: "echo bad"},         // missing event
-		{Event: "error", Type: "http", URL: ""},                   // missing url
-		{Event: "error", Type: "http", URL: "ftp://bad"},          // bad url scheme
-		{Event: "error", Type: "unknown", Command: "echo"},        // bad type
-		{Event: "error", Type: "command", Command: ""},            // missing command
+		{Event: "", Type: "command", Command: "echo bad"},  // missing event
+		{Event: "error", Type: "http", URL: ""},            // missing url
+		{Event: "error", Type: "http", URL: "ftp://bad"},   // bad url scheme
+		{Event: "error", Type: "unknown", Command: "echo"}, // bad type
+		{Event: "error", Type: "command", Command: ""},     // missing command
 		{Event: "message.sent", Type: "http", URL: "http://ok.com"},
 	}
 	hm := NewHookManager("test", hooks)
@@ -113,7 +115,7 @@ func TestEmit_CommandHook(t *testing.T) {
 		{
 			Event:   "message.received",
 			Type:    "command",
-			Command: "touch " + marker,
+			Command: hookTouchCommand(marker),
 			Async:   boolPtr(false),
 		},
 	}
@@ -140,7 +142,7 @@ func TestEmit_CommandHookEnvVars(t *testing.T) {
 		{
 			Event:   "message.received",
 			Type:    "command",
-			Command: "env > " + outFile,
+			Command: hookEnvCommand(outFile),
 			Async:   boolPtr(false),
 		},
 	}
@@ -267,8 +269,8 @@ func TestEmit_OnlyMatchingHooksFire(t *testing.T) {
 	unmatchedFile := filepath.Join(dir, "unmatched")
 
 	hooks := []HookConfig{
-		{Event: "session.ended", Type: "command", Command: "touch " + matchedFile, Async: boolPtr(false)},
-		{Event: "message.received", Type: "command", Command: "touch " + unmatchedFile, Async: boolPtr(false)},
+		{Event: "session.ended", Type: "command", Command: hookTouchCommand(matchedFile), Async: boolPtr(false)},
+		{Event: "message.received", Type: "command", Command: hookTouchCommand(unmatchedFile), Async: boolPtr(false)},
 	}
 	hm := NewHookManager("proj", hooks)
 
@@ -290,7 +292,7 @@ func TestEmit_AsyncDoesNotBlock(t *testing.T) {
 		{
 			Event:   "message.received",
 			Type:    "command",
-			Command: "sleep 0.1 && touch " + marker,
+			Command: hookSleepTouchCommand(100*time.Millisecond, marker),
 			Async:   boolPtr(true),
 		},
 	}
@@ -319,7 +321,7 @@ func TestEmit_SyncBlocks(t *testing.T) {
 		{
 			Event:   "message.received",
 			Type:    "command",
-			Command: "touch " + marker,
+			Command: hookTouchCommand(marker),
 			Async:   boolPtr(false),
 		},
 	}
@@ -346,7 +348,7 @@ func TestEmit_CommandTimeout(t *testing.T) {
 		{
 			Event:   "message.received",
 			Type:    "command",
-			Command: "sleep 10",
+			Command: hookSleepCommand(10 * time.Second),
 			Async:   boolPtr(false),
 			Timeout: 1,
 		},
@@ -361,6 +363,42 @@ func TestEmit_CommandTimeout(t *testing.T) {
 	if elapsed > 5*time.Second {
 		t.Errorf("expected command to timeout within ~3s, took %v", elapsed)
 	}
+}
+
+func hookTouchCommand(path string) string {
+	if runtime.GOOS == "windows" {
+		return "New-Item -ItemType File -Force -Path " + psQuote(path) + " | Out-Null"
+	}
+	return "touch " + shQuote(path)
+}
+
+func hookEnvCommand(path string) string {
+	if runtime.GOOS == "windows" {
+		return "Get-ChildItem Env: | ForEach-Object { \"$($_.Name)=$($_.Value)\" } | Set-Content -Encoding utf8 -Path " + psQuote(path)
+	}
+	return "env > " + shQuote(path)
+}
+
+func hookSleepTouchCommand(delay time.Duration, path string) string {
+	if runtime.GOOS == "windows" {
+		return fmt.Sprintf("Start-Sleep -Milliseconds %d; %s", delay.Milliseconds(), hookTouchCommand(path))
+	}
+	return fmt.Sprintf("sleep %.3f && %s", delay.Seconds(), hookTouchCommand(path))
+}
+
+func hookSleepCommand(delay time.Duration) string {
+	if runtime.GOOS == "windows" {
+		return fmt.Sprintf("Start-Sleep -Seconds %d", int(delay.Seconds()))
+	}
+	return fmt.Sprintf("sleep %d", int(delay.Seconds()))
+}
+
+func psQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
+func shQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
 }
 
 func TestEventToEnv(t *testing.T) {

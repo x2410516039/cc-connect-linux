@@ -3087,7 +3087,6 @@ func buildCardContent(thinking string, tools []cardToolEntry, answer string) str
 	return sb.String()
 }
 
-
 // unsolicitedReaderStopTimeout bounds how long stopUnsolicitedReader waits
 // for the reader goroutine to exit. The reader is structured so its iterations
 // are short (blocking adapter calls like RespondPermission are offloaded), so
@@ -3430,8 +3429,8 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 
 	// Streaming card: aggregate entire turn into a single updatable card.
 	var streamCard StreamingCard
-	var cardToolCalls []cardToolEntry // track tool calls for card content
-	var cardThinkingText string       // latest thinking text
+	var cardToolCalls []cardToolEntry  // track tool calls for card content
+	var cardThinkingText string        // latest thinking text
 	var cardAnswerText strings.Builder // accumulated answer text
 
 	if scp, ok := state.platform.(StreamingCardPlatform); ok {
@@ -5611,20 +5610,21 @@ func compactReplyFooterPath(path string) string {
 	if path == "" {
 		return ""
 	}
-	path = normalizeWorkspacePath(path)
-	if home, err := os.UserHomeDir(); err == nil {
-		home = normalizeWorkspacePath(home)
-		if path == home {
-			return "~"
+	for _, home := range replyFooterHomeDirs() {
+		if compact, ok := compactReplyFooterHomePath(path, home); ok {
+			return compact
 		}
-		prefix := home + string(os.PathSeparator)
-		if strings.HasPrefix(path, prefix) {
-			return "~" + filepath.ToSlash(strings.TrimPrefix(path, home))
+	}
+	path = normalizeWorkspacePath(path)
+	for _, home := range replyFooterHomeDirs() {
+		home = normalizeWorkspacePath(home)
+		if compact, ok := compactReplyFooterHomePath(path, home); ok {
+			return compact
 		}
 	}
 
 	slash := filepath.ToSlash(path)
-	if filepath.IsAbs(path) {
+	if filepath.IsAbs(path) || strings.HasPrefix(slash, "/") {
 		trimmed := strings.Trim(slash, "/")
 		if trimmed == "" {
 			return "/"
@@ -5640,6 +5640,58 @@ func compactReplyFooterPath(path string) string {
 		return "…/" + strings.Join(parts[start:], "/")
 	}
 	return slash
+}
+
+func compactReplyFooterHomePath(path, home string) (string, bool) {
+	path = filepath.Clean(strings.TrimSpace(path))
+	home = filepath.Clean(strings.TrimSpace(home))
+	if path == "." || home == "." {
+		return "", false
+	}
+	if samePathString(path, home) {
+		return "~", true
+	}
+	prefix := strings.TrimRight(home, `\/`) + string(os.PathSeparator)
+	if hasPathPrefix(path, prefix) {
+		return "~" + filepath.ToSlash(path[len(prefix)-1:]), true
+	}
+	return "", false
+}
+
+func samePathString(a, b string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+func hasPathPrefix(path, prefix string) bool {
+	if runtime.GOOS == "windows" {
+		return strings.HasPrefix(strings.ToLower(path), strings.ToLower(prefix))
+	}
+	return strings.HasPrefix(path, prefix)
+}
+
+func replyFooterHomeDirs() []string {
+	dirs := make([]string, 0, 3)
+	seen := map[string]struct{}{}
+	add := func(dir string) {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			return
+		}
+		if _, ok := seen[dir]; ok {
+			return
+		}
+		seen[dir] = struct{}{}
+		dirs = append(dirs, dir)
+	}
+	add(os.Getenv("HOME"))
+	add(os.Getenv("USERPROFILE"))
+	if home, err := os.UserHomeDir(); err == nil {
+		add(home)
+	}
+	return dirs
 }
 
 func appendReplyFooter(content, footer string) string {

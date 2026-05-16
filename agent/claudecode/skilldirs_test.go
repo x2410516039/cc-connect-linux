@@ -14,6 +14,7 @@ func TestSkillDirs_UsesClaudeConfigDirAndProjectParents(t *testing.T) {
 	workDir := filepath.Join(repo, "nested", "pkg")
 
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("CLAUDE_CONFIG_DIR", configHome)
 
 	for _, dir := range []string{
@@ -56,6 +57,7 @@ func TestSkillDirs_FallsBackToHomeClaudeDir(t *testing.T) {
 		t.Fatalf("mkdir workdir: %v", err)
 	}
 	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 
 	a := &Agent{workDir: workDir}

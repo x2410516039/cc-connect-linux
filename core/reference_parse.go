@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -47,6 +48,7 @@ var (
 	reColonLineCol   = regexp.MustCompile(`^(.*):(\d+):(\d+)$`)
 	reColonLineRange = regexp.MustCompile(`^(.*):(\d+)-(\d+)$`)
 	reColonLineOnly  = regexp.MustCompile(`^(.*):(\d+)$`)
+	reWindowsAbsPath = regexp.MustCompile(`^[A-Za-z]:[\\/]`)
 )
 
 func parseUserLocalReference(raw, workspaceDir string) (*localReference, error) {
@@ -109,24 +111,24 @@ func parseLocalReference(raw, workspaceDir string) (*localReference, bool) {
 		if err != nil || u.Path == "" {
 			return nil, false
 		}
-		pathPart = u.Path
+		pathPart = normalizeFileURLPath(u.Path)
 	}
 	if !looksLikeLocalPath(pathPart) {
 		return nil, false
 	}
 	ref.pathOriginal = pathPart
-	ref.isRelative = !filepath.IsAbs(pathPart)
+	ref.isRelative = !isAbsLocalPath(pathPart)
 	if ref.isRelative {
 		if workspaceDir != "" {
-			ref.pathAbs = filepath.Clean(filepath.Join(workspaceDir, pathPart))
-			if rel, err := filepath.Rel(workspaceDir, ref.pathAbs); err == nil {
+			ref.pathAbs = joinLocalPath(workspaceDir, pathPart)
+			if rel, err := relLocalPath(workspaceDir, ref.pathAbs); err == nil {
 				ref.pathRel = filepath.ToSlash(rel)
 			}
 		}
 	} else {
-		ref.pathAbs = filepath.Clean(pathPart)
+		ref.pathAbs = cleanLocalPath(pathPart)
 		if workspaceDir != "" {
-			if rel, err := filepath.Rel(workspaceDir, ref.pathAbs); err == nil {
+			if rel, err := relLocalPath(workspaceDir, ref.pathAbs); err == nil {
 				ref.pathRel = filepath.ToSlash(rel)
 			}
 		}
@@ -153,7 +155,7 @@ func inferReferenceKind(ref *localReference) referenceKind {
 	if strings.HasSuffix(ref.pathOriginal, "/") {
 		return referenceKindDir
 	}
-	base := filepath.Base(strings.TrimSuffix(ref.pathOriginal, "/"))
+	base := pathBase(ref.pathOriginal)
 	if filepath.Ext(base) != "" {
 		return referenceKindFile
 	}
@@ -165,16 +167,91 @@ func looksLikeLocalPath(path string) bool {
 		return false
 	}
 	switch {
+	case isAbsLocalPath(path):
+		return true
 	case strings.HasPrefix(path, "/"):
 		return true
 	case strings.HasPrefix(path, "./"), strings.HasPrefix(path, "../"):
 		return true
-	case strings.Contains(path, "/"):
+	case strings.Contains(path, "/"), strings.Contains(path, `\`):
 		return true
 	default:
-		base := filepath.Base(path)
+		base := pathBase(path)
 		return strings.Contains(base, ".")
 	}
+}
+
+func normalizeFileURLPath(path string) string {
+	path = strings.TrimSpace(path)
+	if len(path) >= 4 && path[0] == '/' && reWindowsAbsPath.MatchString(path[1:]) {
+		return path[1:]
+	}
+	return path
+}
+
+func isAbsLocalPath(path string) bool {
+	return filepath.IsAbs(path) || isPOSIXAbsPath(path) || isWindowsAbsPath(path)
+}
+
+func isPOSIXAbsPath(path string) bool {
+	return strings.HasPrefix(path, "/") && !strings.HasPrefix(path, "//")
+}
+
+func isWindowsAbsPath(path string) bool {
+	return reWindowsAbsPath.MatchString(path)
+}
+
+func cleanLocalPath(path string) string {
+	path = strings.TrimSpace(path)
+	if isPOSIXAbsPath(path) && !isWindowsAbsPath(path) {
+		return pathpkg.Clean(filepath.ToSlash(path))
+	}
+	return filepath.Clean(path)
+}
+
+func joinLocalPath(base, rel string) string {
+	if isPOSIXAbsPath(base) && !isWindowsAbsPath(base) {
+		return pathpkg.Clean(pathpkg.Join(filepath.ToSlash(base), filepath.ToSlash(rel)))
+	}
+	return filepath.Clean(filepath.Join(base, rel))
+}
+
+func relLocalPath(base, target string) (string, error) {
+	if isPOSIXAbsPath(base) && isPOSIXAbsPath(target) && !isWindowsAbsPath(base) && !isWindowsAbsPath(target) {
+		return relPOSIXPath(base, target), nil
+	}
+	return filepath.Rel(base, target)
+}
+
+func relPOSIXPath(base, target string) string {
+	base = pathpkg.Clean(filepath.ToSlash(base))
+	target = pathpkg.Clean(filepath.ToSlash(target))
+	if base == target {
+		return "."
+	}
+	baseParts := strings.Split(strings.Trim(base, "/"), "/")
+	targetParts := strings.Split(strings.Trim(target, "/"), "/")
+	i := 0
+	for i < len(baseParts) && i < len(targetParts) && baseParts[i] == targetParts[i] {
+		i++
+	}
+	parts := make([]string, 0, len(baseParts)-i+len(targetParts)-i)
+	for j := i; j < len(baseParts); j++ {
+		parts = append(parts, "..")
+	}
+	parts = append(parts, targetParts[i:]...)
+	if len(parts) == 0 {
+		return "."
+	}
+	return strings.Join(parts, "/")
+}
+
+func pathBase(path string) string {
+	path = strings.TrimRight(filepath.ToSlash(path), "/")
+	if path == "" {
+		return ""
+	}
+	return pathpkg.Base(path)
 }
 
 func isWebURL(s string) bool {

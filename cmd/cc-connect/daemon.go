@@ -166,6 +166,9 @@ func parseDaemonInstallArgs(args []string) (daemon.Config, bool, error) {
 		}
 	}
 
+	if cfg.WorkDir != "" {
+		cfg.WorkDir = filepath.Clean(cfg.WorkDir)
+	}
 	return cfg, force, nil
 }
 

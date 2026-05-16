@@ -62,16 +62,17 @@ func TestWorkspaceState_BeginEndTurn(t *testing.T) {
 
 func TestWorkspacePool_ReapIdle(t *testing.T) {
 	pool := newWorkspacePool(50 * time.Millisecond)
-	pool.GetOrCreate("/workspace/a")
+	workspace := filepath.Clean("/workspace/a")
+	pool.GetOrCreate(workspace)
 
 	time.Sleep(100 * time.Millisecond)
 	reaped := pool.ReapIdle()
 
-	if len(reaped) != 1 || reaped[0] != "/workspace/a" {
-		t.Errorf("expected [/workspace/a] reaped, got %v", reaped)
+	if len(reaped) != 1 || reaped[0] != workspace {
+		t.Errorf("expected [%s] reaped, got %v", workspace, reaped)
 	}
 
-	if s := pool.Get("/workspace/a"); s != nil {
+	if s := pool.Get(workspace); s != nil {
 		t.Error("expected workspace removed after reap")
 	}
 }
@@ -153,7 +154,8 @@ func TestWorkspacePool_ReapIdle_KeepsActive(t *testing.T) {
 
 func TestWorkspacePool_ReapIdle_SkipsBusyWorkspace(t *testing.T) {
 	pool := newWorkspacePool(50 * time.Millisecond)
-	state := pool.GetOrCreate("/workspace/busy")
+	workspace := filepath.Clean("/workspace/busy")
+	state := pool.GetOrCreate(workspace)
 	state.BeginTurn()
 
 	time.Sleep(100 * time.Millisecond)
@@ -161,14 +163,14 @@ func TestWorkspacePool_ReapIdle_SkipsBusyWorkspace(t *testing.T) {
 	if len(reaped) != 0 {
 		t.Fatalf("expected busy workspace to be preserved, got %v", reaped)
 	}
-	if got := pool.Get("/workspace/busy"); got == nil {
+	if got := pool.Get(workspace); got == nil {
 		t.Fatal("expected busy workspace to remain in pool")
 	}
 
 	state.EndTurn()
 	time.Sleep(60 * time.Millisecond)
 	reaped = pool.ReapIdle()
-	if len(reaped) != 1 || reaped[0] != "/workspace/busy" {
+	if len(reaped) != 1 || reaped[0] != workspace {
 		t.Fatalf("expected busy workspace to reap after EndTurn, got %v", reaped)
 	}
 }

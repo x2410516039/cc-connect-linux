@@ -3,6 +3,7 @@ package kimi
 import (
 	"context"
 	"os/exec"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -144,15 +145,19 @@ func TestAgentStartSession(t *testing.T) {
 }
 
 func TestAgentMemoryAndSkill(t *testing.T) {
-	a := &Agent{workDir: "/tmp/my-project", activeIdx: -1}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	workDir := filepath.Join(t.TempDir(), "my-project")
+	a := &Agent{workDir: workDir, activeIdx: -1}
 
-	assert.Equal(t, "/tmp/my-project/AGENTS.md", a.ProjectMemoryFile())
+	assert.Equal(t, filepath.Join(workDir, "AGENTS.md"), a.ProjectMemoryFile())
 	assert.NotEmpty(t, a.GlobalMemoryFile())
 
 	skillDirs := a.SkillDirs()
 	require.Len(t, skillDirs, 2)
-	assert.Contains(t, skillDirs[0], ".kimi/skills")
-	assert.Contains(t, skillDirs[1], ".kimi/skills")
+	assert.Contains(t, skillDirs[0], filepath.Join(".kimi", "skills"))
+	assert.Contains(t, skillDirs[1], filepath.Join(".kimi", "skills"))
 }
 
 func TestAgentAvailableModels(t *testing.T) {

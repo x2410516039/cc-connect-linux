@@ -522,15 +522,15 @@ func TestHandleMessageUpdate_ThinkingAccumulation(t *testing.T) {
 
 	// Multiple thinking deltas should be accumulated.
 	s.handleEvent(map[string]any{
-		"type": "message_update",
+		"type":                  "message_update",
 		"assistantMessageEvent": map[string]any{"type": "thinking_delta", "delta": "Let me "},
 	})
 	s.handleEvent(map[string]any{
-		"type": "message_update",
+		"type":                  "message_update",
 		"assistantMessageEvent": map[string]any{"type": "thinking_delta", "delta": "think about "},
 	})
 	s.handleEvent(map[string]any{
-		"type": "message_update",
+		"type":                  "message_update",
 		"assistantMessageEvent": map[string]any{"type": "thinking_delta", "delta": "this."},
 	})
 
@@ -542,7 +542,7 @@ func TestHandleMessageUpdate_ThinkingAccumulation(t *testing.T) {
 
 	// thinking_end triggers the accumulated event.
 	s.handleEvent(map[string]any{
-		"type": "message_update",
+		"type":                  "message_update",
 		"assistantMessageEvent": map[string]any{"type": "thinking_end"},
 	})
 
@@ -564,7 +564,7 @@ func TestHandleMessageUpdate_ThinkingEndEmpty(t *testing.T) {
 
 	// thinking_end with no prior deltas should not emit.
 	s.handleEvent(map[string]any{
-		"type": "message_update",
+		"type":                  "message_update",
 		"assistantMessageEvent": map[string]any{"type": "thinking_end"},
 	})
 
@@ -580,7 +580,7 @@ func TestHandleMessageUpdate_ThinkingDeltaEmpty(t *testing.T) {
 
 	// Empty deltas should not grow the buffer.
 	s.handleEvent(map[string]any{
-		"type": "message_update",
+		"type":                  "message_update",
 		"assistantMessageEvent": map[string]any{"type": "thinking_delta", "delta": ""},
 	})
 
@@ -1068,7 +1068,6 @@ func TestHandleEvent_FullConversation(t *testing.T) {
 // ── readLoop with real process ───────────────────────────────
 
 func TestPiSession_ReadLoopWithEcho(t *testing.T) {
-	// Use sh -c to simulate pi JSON output on stdout.
 	sessionEvent := map[string]any{"type": "session", "id": "echo-sess"}
 	textEvent := map[string]any{
 		"type": "message_update",
@@ -1080,26 +1079,15 @@ func TestPiSession_ReadLoopWithEcho(t *testing.T) {
 	line1, _ := json.Marshal(sessionEvent)
 	line2, _ := json.Marshal(textEvent)
 
-	s, err := newPiSession(context.Background(), "sh", "/tmp", "", "default", "", "", nil)
+	s, err := newPiSession(context.Background(), os.Args[0], t.TempDir(), "", "default", "", "", nil)
 	if err != nil {
 		t.Fatalf("newPiSession: %v", err)
 	}
 
-	// sh -c 'echo ...; echo ...' will output our JSON lines.
-	// We need to override how Send builds args. Instead, call readLoop directly.
-	// Actually, just use Send with sh -c and craft the prompt as the script.
-	script := "echo '" + string(line1) + "'; echo '" + string(line2) + "'"
-
-	// Manually build the command since Send adds extra flags for pi.
-	s.cmd = "sh"
-	s.model = "" // prevent --model flag
-
-	// Directly test readLoop via Send by crafting args that sh understands.
-	// Send will run: sh --mode json -p <script> which sh won't understand.
-	// Instead, test readLoop directly.
 	ctx := s.ctx
-	cmd := exec.CommandContext(ctx, "sh", "-c", script)
-	cmd.Dir = "/tmp"
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=TestPiReadLoopEchoHelper", "--", string(line1), string(line2))
+	cmd.Env = append(os.Environ(), "CC_CONNECT_PI_READLOOP_HELPER=1")
+	cmd.Dir = t.TempDir()
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -1156,4 +1144,21 @@ loop:
 	if s.CurrentSessionID() != "echo-sess" {
 		t.Errorf("sessionID = %q, want echo-sess", s.CurrentSessionID())
 	}
+}
+
+func TestPiReadLoopEchoHelper(t *testing.T) {
+	if os.Getenv("CC_CONNECT_PI_READLOOP_HELPER") != "1" {
+		return
+	}
+	emit := false
+	for _, arg := range os.Args {
+		if emit {
+			_, _ = os.Stdout.WriteString(arg + "\n")
+			continue
+		}
+		if arg == "--" {
+			emit = true
+		}
+	}
+	os.Exit(0)
 }
