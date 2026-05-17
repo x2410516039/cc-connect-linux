@@ -1014,7 +1014,7 @@ func collapsiblePanelTitle(t *testing.T, panel map[string]any) string {
 	return content
 }
 
-func findTopLevelPanel(t *testing.T, cardJSON, title string) map[string]any {
+func topLevelPanel(t *testing.T, cardJSON, title string) (map[string]any, bool) {
 	t.Helper()
 
 	card := decodeCardJSON(t, cardJSON)
@@ -1024,8 +1024,18 @@ func findTopLevelPanel(t *testing.T, cardJSON, title string) map[string]any {
 			continue
 		}
 		if collapsiblePanelTitle(t, panel) == title {
-			return panel
+			return panel, true
 		}
+	}
+	return nil, false
+}
+
+func findTopLevelPanel(t *testing.T, cardJSON, title string) map[string]any {
+	t.Helper()
+
+	panel, ok := topLevelPanel(t, cardJSON, title)
+	if ok {
+		return panel
 	}
 	t.Fatalf("missing collapsible panel %q in %s", title, cardJSON)
 	return nil
@@ -1059,25 +1069,54 @@ func TestBuildPreviewCardJSON_ProgressPayloadFoldsInfoEntries(t *testing.T) {
 	}
 }
 
-func TestBuildPreviewCardJSON_ProgressPayloadFoldsToolUseEntries(t *testing.T) {
+func TestBuildPreviewCardJSON_ProgressPayloadCombinesToolUseAndResultInToolActivity(t *testing.T) {
+	exitCode := 0
 	payload := core.BuildProgressCardPayloadV2([]core.ProgressCardEntry{
 		{Kind: core.ProgressEntryToolUse, Tool: "Bash", Text: "pwd"},
+		{Kind: core.ProgressEntryToolResult, Tool: "Bash", Text: "ok", ExitCode: &exitCode},
 	}, false, "Codex", core.LangEnglish, core.ProgressCardStateRunning)
 
-	panel := findTopLevelPanel(t, buildPreviewCardJSON(payload), "Tool call")
+	panel := findTopLevelPanel(t, buildPreviewCardJSON(payload), "Tool activity")
 	if expanded, ok := panel["expanded"].(bool); !ok || expanded {
-		t.Fatalf("tool-use panel expanded = %#v, want false", panel["expanded"])
+		t.Fatalf("tool activity panel expanded = %#v, want false", panel["expanded"])
+	}
+	elements, ok := panel["elements"].([]any)
+	if !ok || len(elements) != 3 {
+		t.Fatalf("tool activity elements = %#v, want use/hr/result", panel["elements"])
+	}
+	use, ok := elements[0].(map[string]any)
+	if !ok || use["tag"] != "markdown" {
+		t.Fatalf("tool use element = %#v, want markdown", elements[0])
+	}
+	divider, ok := elements[1].(map[string]any)
+	if !ok || divider["tag"] != "hr" {
+		t.Fatalf("tool activity divider = %#v, want hr", elements[1])
+	}
+	result, ok := elements[2].(map[string]any)
+	if !ok || result["tag"] != "markdown" {
+		t.Fatalf("tool result element = %#v, want markdown", elements[2])
+	}
+	useContent, _ := use["content"].(string)
+	resultContent, _ := result["content"].(string)
+	if !strings.Contains(useContent, "Tool call") || !strings.Contains(useContent, "pwd") {
+		t.Fatalf("tool use content = %q, want label and input", useContent)
+	}
+	if !strings.Contains(resultContent, "Tool result") || !strings.Contains(resultContent, "exit code: `0`") || !strings.Contains(resultContent, "ok") {
+		t.Fatalf("tool result content = %q, want label, exit code and output", resultContent)
 	}
 }
 
-func TestBuildPreviewCardJSON_ProgressPayloadFoldsToolResultEntries(t *testing.T) {
+func TestBuildPreviewCardJSON_ProgressPayloadDoesNotRenderTopLevelToolResultPanel(t *testing.T) {
 	payload := core.BuildProgressCardPayloadV2([]core.ProgressCardEntry{
 		{Kind: core.ProgressEntryToolResult, Tool: "Bash", Text: "ok"},
 	}, false, "Codex", core.LangEnglish, core.ProgressCardStateRunning)
 
-	panel := findTopLevelPanel(t, buildPreviewCardJSON(payload), "Tool result")
-	if expanded, ok := panel["expanded"].(bool); !ok || expanded {
-		t.Fatalf("tool-result panel expanded = %#v, want false", panel["expanded"])
+	cardJSON := buildPreviewCardJSON(payload)
+	if _, ok := topLevelPanel(t, cardJSON, "Tool result"); ok {
+		t.Fatalf("tool result should not render as top-level panel, got %s", cardJSON)
+	}
+	if _, ok := topLevelPanel(t, cardJSON, "Tool activity"); !ok {
+		t.Fatalf("tool result should render inside tool activity panel, got %s", cardJSON)
 	}
 }
 
@@ -1092,7 +1131,45 @@ func TestBuildPreviewCardJSON_ProgressPayloadFoldsThinkingEntries(t *testing.T) 
 	}
 }
 
-func TestUpdateMessage_ProgressPayloadKeepsFoldedSections(t *testing.T) {
+func TestBuildPreviewCardJSON_ProgressPayloadKeepsInfoThinkingAndErrorBehavior(t *testing.T) {
+	payload := core.BuildProgressCardPayloadV2([]core.ProgressCardEntry{
+		{Kind: core.ProgressEntryInfo, Text: "queued"},
+		{Kind: core.ProgressEntryThinking, Text: "planning"},
+		{Kind: core.ProgressEntryError, Text: "boom"},
+	}, false, "Codex", core.LangEnglish, core.ProgressCardStateRunning)
+	cardJSON := buildPreviewCardJSON(payload)
+
+	infoPanel := findTopLevelPanel(t, cardJSON, "Information update")
+	if expanded, ok := infoPanel["expanded"].(bool); !ok || expanded {
+		t.Fatalf("info panel expanded = %#v, want false", infoPanel["expanded"])
+	}
+	thinkingPanel := findTopLevelPanel(t, cardJSON, "Thinking")
+	if expanded, ok := thinkingPanel["expanded"].(bool); !ok || expanded {
+		t.Fatalf("thinking panel expanded = %#v, want false", thinkingPanel["expanded"])
+	}
+	if _, ok := topLevelPanel(t, cardJSON, "Error"); ok {
+		t.Fatalf("error should stay external instead of folded, got %s", cardJSON)
+	}
+
+	card := decodeCardJSON(t, cardJSON)
+	foundError := false
+	for _, element := range cardBodyElements(t, card) {
+		markdown, ok := element.(map[string]any)
+		if !ok || markdown["tag"] != "markdown" {
+			continue
+		}
+		content, _ := markdown["content"].(string)
+		if strings.Contains(content, "Error") && strings.Contains(content, "boom") {
+			foundError = true
+			break
+		}
+	}
+	if !foundError {
+		t.Fatalf("expected external error markdown in %s", cardJSON)
+	}
+}
+
+func TestUpdateMessage_ProgressPayloadKeepsToolActivityPanel(t *testing.T) {
 	const appID = "cli_update_folded"
 	const appSecret = "secret"
 
@@ -1141,6 +1218,7 @@ func TestUpdateMessage_ProgressPayloadKeepsFoldedSections(t *testing.T) {
 		),
 	}
 	payload := core.BuildProgressCardPayloadV2([]core.ProgressCardEntry{
+		{Kind: core.ProgressEntryToolUse, Tool: "Bash", Text: "pwd"},
 		{Kind: core.ProgressEntryToolResult, Tool: "Bash", Text: "ok"},
 	}, false, "Codex", core.LangEnglish, core.ProgressCardStateRunning)
 
@@ -1151,9 +1229,12 @@ func TestUpdateMessage_ProgressPayloadKeepsFoldedSections(t *testing.T) {
 	if patchedCardJSON == "" {
 		t.Fatal("expected UpdateMessage to patch interactive card JSON")
 	}
-	panel := findTopLevelPanel(t, patchedCardJSON, "Tool result")
+	panel := findTopLevelPanel(t, patchedCardJSON, "Tool activity")
 	if expanded, ok := panel["expanded"].(bool); !ok || expanded {
-		t.Fatalf("patched tool-result panel expanded = %#v, want false", panel["expanded"])
+		t.Fatalf("patched tool activity panel expanded = %#v, want false", panel["expanded"])
+	}
+	if _, ok := topLevelPanel(t, patchedCardJSON, "Tool result"); ok {
+		t.Fatalf("patched card should not contain top-level tool result panel, got %s", patchedCardJSON)
 	}
 }
 

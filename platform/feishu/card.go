@@ -17,6 +17,18 @@ func plainText(content string) map[string]any {
 	return map[string]any{"tag": "plain_text", "content": content}
 }
 
+func helpNoteElement(text string) map[string]any {
+	return map[string]any{
+		"tag": "div",
+		"text": map[string]any{
+			"tag":        "plain_text",
+			"content":    text,
+			"text_size":  "notation",
+			"text_color": "grey",
+		},
+	}
+}
+
 var helpCardTitles = map[string]struct{}{
 	core.NewI18n(core.LangEnglish).T(core.MsgHelpTitle):            {},
 	core.NewI18n(core.LangChinese).T(core.MsgHelpTitle):            {},
@@ -293,10 +305,14 @@ func renderCardMap(card *core.Card, sessionKey string) map[string]any {
 				"actions": []map[string]any{selectElem},
 			})
 		case core.CardNote:
-			appendElement(e, map[string]any{
-				"tag":      "note",
-				"elements": []map[string]any{plainText(e.Text)},
-			})
+			if helpCard {
+				appendElement(e, helpNoteElement(e.Text))
+			} else {
+				appendElement(e, map[string]any{
+					"tag":      "note",
+					"elements": []map[string]any{plainText(e.Text)},
+				})
+			}
 		}
 	}
 	if helpCard && len(helpBodyElements) > 0 {

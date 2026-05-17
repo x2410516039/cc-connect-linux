@@ -3155,6 +3155,13 @@ func progressKindLabel(kind core.ProgressCardEntryKind, lang string) string {
 	}
 }
 
+func toolActivityPanelTitle(lang string) string {
+	if isZhLikeProgressLang(lang) {
+		return "工具流程"
+	}
+	return "Tool activity"
+}
+
 func normalizeProgressItems(payload *core.ProgressCardPayload) []core.ProgressCardEntry {
 	if payload == nil {
 		return nil
@@ -3334,6 +3341,59 @@ func progressResultDot(item core.ProgressCardEntry) string {
 	return "⚪"
 }
 
+func isProgressToolEntry(kind core.ProgressCardEntryKind) bool {
+	return kind == core.ProgressEntryToolUse || kind == core.ProgressEntryToolResult
+}
+
+func renderProgressToolUseElement(item core.ProgressCardEntry, lang string) map[string]any {
+	toolName := strings.TrimSpace(item.Tool)
+	if toolName == "" {
+		toolName = "Tool"
+	}
+	text := strings.TrimSpace(item.Text)
+	if text == "" {
+		text = " "
+	}
+	content := fmt.Sprintf("<text_tag color='blue'>%s</text_tag> `%s`", progressKindLabel(item.Kind, lang), inlineCodeText(toolName))
+	if body := formatProgressToolInput(toolName, text); body != "" {
+		content += "\n" + body
+	}
+	return map[string]any{
+		"tag":     "markdown",
+		"content": content,
+	}
+}
+
+func renderProgressToolResultElement(item core.ProgressCardEntry, lang string) map[string]any {
+	toolName := strings.TrimSpace(item.Tool)
+	content := fmt.Sprintf("<text_tag color='turquoise'>%s</text_tag>", progressKindLabel(item.Kind, lang))
+	if toolName != "" {
+		content += " `" + inlineCodeText(toolName) + "`"
+	}
+	dot := progressResultDot(item)
+	meta := dot
+	if item.ExitCode != nil {
+		meta += fmt.Sprintf(" exit code: `%d`", *item.ExitCode)
+	}
+	content += "\n" + meta
+	if body := formatProgressToolResult(item.Text); body != "" {
+		content += "\n" + body
+	} else {
+		content += "\n_" + progressNoOutputText(lang) + "_"
+	}
+	return map[string]any{
+		"tag":     "markdown",
+		"content": content,
+	}
+}
+
+func renderProgressToolEntryElement(item core.ProgressCardEntry, lang string) map[string]any {
+	if item.Kind == core.ProgressEntryToolResult {
+		return renderProgressToolResultElement(item, lang)
+	}
+	return renderProgressToolUseElement(item, lang)
+}
+
 func renderProgressEntryElement(item core.ProgressCardEntry, lang string) map[string]any {
 	text := strings.TrimSpace(item.Text)
 	if text == "" {
@@ -3352,41 +3412,9 @@ func renderProgressEntryElement(item core.ProgressCardEntry, lang string) map[st
 		}
 		return feishuCollapsiblePanelElement(progressKindLabel(item.Kind, lang), []map[string]any{element}, false)
 	case core.ProgressEntryToolUse:
-		toolName := strings.TrimSpace(item.Tool)
-		if toolName == "" {
-			toolName = "Tool"
-		}
-		content := fmt.Sprintf("<text_tag color='blue'>%s</text_tag> `%s`", progressKindLabel(item.Kind, lang), inlineCodeText(toolName))
-		if body := formatProgressToolInput(toolName, text); body != "" {
-			content += "\n" + body
-		}
-		element := map[string]any{
-			"tag":     "markdown",
-			"content": content,
-		}
-		return feishuCollapsiblePanelElement(progressKindLabel(item.Kind, lang), []map[string]any{element}, false)
+		return feishuCollapsiblePanelElement(toolActivityPanelTitle(lang), []map[string]any{renderProgressToolUseElement(item, lang)}, false)
 	case core.ProgressEntryToolResult:
-		toolName := strings.TrimSpace(item.Tool)
-		content := fmt.Sprintf("<text_tag color='turquoise'>%s</text_tag>", progressKindLabel(item.Kind, lang))
-		if toolName != "" {
-			content += " `" + inlineCodeText(toolName) + "`"
-		}
-		dot := progressResultDot(item)
-		meta := dot
-		if item.ExitCode != nil {
-			meta += fmt.Sprintf(" exit code: `%d`", *item.ExitCode)
-		}
-		content += "\n" + meta
-		if body := formatProgressToolResult(item.Text); body != "" {
-			content += "\n" + body
-		} else {
-			content += "\n_" + progressNoOutputText(lang) + "_"
-		}
-		element := map[string]any{
-			"tag":     "markdown",
-			"content": content,
-		}
-		return feishuCollapsiblePanelElement(progressKindLabel(item.Kind, lang), []map[string]any{element}, false)
+		return feishuCollapsiblePanelElement(toolActivityPanelTitle(lang), []map[string]any{renderProgressToolResultElement(item, lang)}, false)
 	case core.ProgressEntryError:
 		content := fmt.Sprintf("<text_tag color='red'>%s</text_tag>\n%s", progressKindLabel(item.Kind, lang), preprocessFeishuMarkdown(sanitizeMarkdownURLs(text)))
 		return map[string]any{
@@ -3417,12 +3445,18 @@ func buildProgressCardJSONFromPayload(payload *core.ProgressCardPayload) string 
 	title, template, footer := progressStateMeta(payload.State, payload.Lang, agent)
 
 	elements := make([]map[string]any, 0, len(items)+3)
+	appendProgressElement := func(element map[string]any) {
+		if len(elements) > 0 {
+			elements = append(elements, map[string]any{"tag": "hr"})
+		}
+		elements = append(elements, element)
+	}
 	if payload.Truncated {
 		truncatedText := "Showing latest updates only."
 		if isZhLikeProgressLang(payload.Lang) {
 			truncatedText = "仅显示最近更新。"
 		}
-		elements = append(elements, map[string]any{
+		appendProgressElement(map[string]any{
 			"tag": "div",
 			"text": map[string]any{
 				"tag":        "plain_text",
@@ -3431,18 +3465,32 @@ func buildProgressCardJSONFromPayload(payload *core.ProgressCardPayload) string 
 				"text_color": "grey",
 			},
 		})
-		elements = append(elements, map[string]any{"tag": "hr"})
 	}
 
-	for i, item := range items {
-		elements = append(elements, renderProgressEntryElement(item, payload.Lang))
-		if i < len(items)-1 {
-			elements = append(elements, map[string]any{"tag": "hr"})
+	toolElements := make([]map[string]any, 0)
+	flushToolElements := func() {
+		if len(toolElements) == 0 {
+			return
 		}
+		appendProgressElement(feishuCollapsiblePanelElement(toolActivityPanelTitle(payload.Lang), toolElements, false))
+		toolElements = nil
 	}
+
+	for _, item := range items {
+		if isProgressToolEntry(item.Kind) {
+			if len(toolElements) > 0 {
+				toolElements = append(toolElements, map[string]any{"tag": "hr"})
+			}
+			toolElements = append(toolElements, renderProgressToolEntryElement(item, payload.Lang))
+			continue
+		}
+		flushToolElements()
+		appendProgressElement(renderProgressEntryElement(item, payload.Lang))
+	}
+	flushToolElements()
+
 	if footer != "" {
-		elements = append(elements, map[string]any{"tag": "hr"})
-		elements = append(elements, map[string]any{
+		appendProgressElement(map[string]any{
 			"tag": "div",
 			"text": map[string]any{
 				"tag":        "plain_text",

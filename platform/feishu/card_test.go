@@ -260,7 +260,7 @@ func TestRenderCardMap_DeleteModeUsesCheckerForm(t *testing.T) {
 	}
 }
 
-func TestRenderCardMap_HelpCardHasCollapseButton(t *testing.T) {
+func TestRenderCardMap_HelpCardDoesNotPutNoteInsideCollapsiblePanel(t *testing.T) {
 	helpTitle := core.NewI18n(core.LangEnglish).T(core.MsgHelpTitle)
 	card := core.NewCard().
 		Title(helpTitle, "blue").
@@ -291,6 +291,18 @@ func TestRenderCardMap_HelpCardHasCollapseButton(t *testing.T) {
 	if !ok || len(panelElements) != 2 {
 		t.Fatalf("help panel elements = %#v, want command row and note", panel["elements"])
 	}
+	note, ok := panelElements[1].(map[string]any)
+	if !ok || note["tag"] != "div" {
+		t.Fatalf("help note element = %#v, want schema 2.0 div", panelElements[1])
+	}
+	noteText, ok := note["text"].(map[string]any)
+	if !ok || noteText["text_size"] != "notation" || noteText["text_color"] != "grey" {
+		t.Fatalf("help note text = %#v, want notation grey text", note["text"])
+	}
+	content, ok := noteText["content"].(string)
+	if !ok || !strings.Contains(content, "Tip: Commands support prefix matching") {
+		t.Fatalf("help note content = %#v, want tip text", noteText["content"])
+	}
 
 	raw, err := json.Marshal(got)
 	if err != nil {
@@ -302,6 +314,9 @@ func TestRenderCardMap_HelpCardHasCollapseButton(t *testing.T) {
 	}
 	if !strings.Contains(s, `nav:/help session`) {
 		t.Fatalf("expected help tab buttons to stay visible, got %s", s)
+	}
+	if strings.Contains(s, `"tag":"note"`) {
+		t.Fatalf("help panel must not contain unsupported note tag, got %s", s)
 	}
 }
 
@@ -319,6 +334,23 @@ func TestRenderCardMap_NonHelpCardDoesNotGetHelpCollapseButton(t *testing.T) {
 	}
 	if strings.Contains(string(raw), `"tag":"collapsible_panel"`) {
 		t.Fatalf("non-help card should not get help collapsible panel, got %s", string(raw))
+	}
+}
+
+func TestRenderCardMap_NonHelpCardKeepsNoteTag(t *testing.T) {
+	card := core.NewCard().
+		Title("Regular", "blue").
+		Markdown("Body").
+		Note("Regular note").
+		Build()
+
+	got := decodeRenderedCard(t, card)
+	raw, err := json.Marshal(got)
+	if err != nil {
+		t.Fatalf("marshal rendered card failed: %v", err)
+	}
+	if !strings.Contains(string(raw), `"tag":"note"`) {
+		t.Fatalf("non-help note should keep note tag, got %s", string(raw))
 	}
 }
 
