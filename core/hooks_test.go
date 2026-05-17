@@ -374,9 +374,9 @@ func hookTouchCommand(path string) string {
 
 func hookEnvCommand(path string) string {
 	if runtime.GOOS == "windows" {
-		return "Get-ChildItem Env: | ForEach-Object { \"$($_.Name)=$($_.Value)\" } | Set-Content -Encoding utf8 -Path " + psQuote(path)
+		return "Get-ChildItem Env:CC_HOOK_* | ForEach-Object { \"$($_.Name)=$($_.Value)\" } | Set-Content -Encoding utf8 -Path " + psQuote(path)
 	}
-	return "env > " + shQuote(path)
+	return "env | grep '^CC_HOOK_' > " + shQuote(path)
 }
 
 func hookSleepTouchCommand(delay time.Duration, path string) string {
