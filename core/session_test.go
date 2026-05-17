@@ -156,6 +156,70 @@ func TestSessionManager_Persistence(t *testing.T) {
 	}
 }
 
+func TestSessionProfile_RestoresPerSessionProviderModelReasoning(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sessions.json")
+
+	sm1 := NewSessionManager(path)
+	s1 := sm1.GetOrCreateActive("user1")
+	s1.SetProfile("openai", "gpt-5.4", "high")
+	sm1.Save()
+
+	sm2 := NewSessionManager(path)
+	s2 := sm2.GetOrCreateActive("user1")
+	provider, model, reasoning, initialized := s2.GetProfile()
+	if !initialized {
+		t.Fatal("profile should remain initialized after reload")
+	}
+	if provider != "openai" || model != "gpt-5.4" || reasoning != "high" {
+		t.Fatalf("profile = %q/%q/%q, want openai/gpt-5.4/high", provider, model, reasoning)
+	}
+}
+
+func TestSessionProfile_LegacySessionFallsBackToDefaultAndPersists(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "sessions.json")
+	legacyJSON := `{
+  "sessions": {
+    "s1": {
+      "id": "s1",
+      "name": "default",
+      "agent_session_id": "thread-1",
+      "agent_type": "codex",
+      "history": [],
+      "created_at": "2020-01-01T00:00:00Z",
+      "updated_at": "2020-01-01T00:00:00Z"
+    }
+  },
+  "active_session": {"user1": "s1"},
+  "user_sessions": {"user1": ["s1"]},
+  "counter": 1
+}`
+	if err := os.WriteFile(path, []byte(legacyJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	sm1 := NewSessionManager(path)
+	s1 := sm1.GetOrCreateActive("user1")
+	_, _, _, initialized := s1.GetProfile()
+	if initialized {
+		t.Fatal("legacy session should load with an uninitialized profile")
+	}
+
+	s1.SetProfile("openai", "gpt-5.4", "high")
+	sm1.Save()
+
+	sm2 := NewSessionManager(path)
+	s2 := sm2.GetOrCreateActive("user1")
+	provider, model, reasoning, initialized := s2.GetProfile()
+	if !initialized {
+		t.Fatal("initialized profile should persist after first touch")
+	}
+	if provider != "openai" || model != "gpt-5.4" || reasoning != "high" {
+		t.Fatalf("profile = %q/%q/%q, want openai/gpt-5.4/high", provider, model, reasoning)
+	}
+}
+
 func TestSessionManager_GetOrCreateActive_Persists(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "sessions.json")

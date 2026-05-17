@@ -25,12 +25,14 @@ func normalizeWorkspacePath(path string) string {
 
 // workspaceState holds the runtime state for a single workspace.
 type workspaceState struct {
-	mu           sync.Mutex
-	workspace    string
-	sessions     *SessionManager
-	agent        Agent
-	lastActivity time.Time
-	activeTurns  int
+	mu                        sync.Mutex
+	workspace                 string
+	sessions                  *SessionManager
+	agent                     Agent
+	defaultProfile            agentProfile
+	defaultProfileInitialized bool
+	lastActivity              time.Time
+	activeTurns               int
 }
 
 func newWorkspaceState(workspace string) *workspaceState {

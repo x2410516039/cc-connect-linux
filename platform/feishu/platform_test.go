@@ -446,6 +446,67 @@ func TestInteractivePlatform_CardActionUsesCallbackSessionKey(t *testing.T) {
 	}
 }
 
+func TestInteractivePlatform_CardActionNavDeleteReturnsCardUpdate(t *testing.T) {
+	platformAny, err := New(map[string]any{"app_id": "cli_xxx", "app_secret": "secret", "enable_feishu_card": true, "thread_isolation": true})
+	if err != nil {
+		t.Fatalf("New() error = %v", err)
+	}
+	ip := platformAny.(*interactivePlatform)
+
+	wantSessionKey := "feishu:oc_test_chat:root:om_root_thread"
+	handlerCalled := make(chan struct{}, 1)
+	ip.handler = func(_ core.Platform, _ *core.Message) {
+		handlerCalled <- struct{}{}
+	}
+
+	var gotAction, gotSessionKey string
+	ip.cardNavHandler = func(action string, sessionKey string) *core.Card {
+		gotAction = action
+		gotSessionKey = sessionKey
+		return core.NewCard().Markdown("delete mode").Build()
+	}
+
+	resp, err := ip.onCardAction(&callback.CardActionTriggerEvent{
+		Event: &callback.CardActionTriggerRequest{
+			Operator: &callback.Operator{OpenID: "ou_test_user"},
+			Action: &callback.CallBackAction{Value: map[string]any{
+				"action":      "nav:/delete",
+				"session_key": wantSessionKey,
+			}},
+			Context: &callback.Context{
+				OpenChatID:    "oc_test_chat",
+				OpenMessageID: "om_help_card",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("onCardAction() error = %v", err)
+	}
+	if resp == nil || resp.Card == nil {
+		t.Fatalf("expected card update response, got %#v", resp)
+	}
+	if resp.Toast != nil {
+		t.Fatalf("expected card update without toast, got %#v", resp.Toast)
+	}
+	if gotAction != "nav:/delete" {
+		t.Fatalf("action = %q, want nav:/delete", gotAction)
+	}
+	if gotSessionKey != wantSessionKey {
+		t.Fatalf("sessionKey = %q, want %q", gotSessionKey, wantSessionKey)
+	}
+	ip.cardActionMsgMu.Lock()
+	tracked := ip.cardActionMsgIDs[wantSessionKey]
+	ip.cardActionMsgMu.Unlock()
+	if tracked != "om_help_card" {
+		t.Fatalf("tracked message id = %q, want om_help_card", tracked)
+	}
+	select {
+	case <-handlerCalled:
+		t.Fatal("nav:/delete should update the card in-place, not dispatch a new command message")
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
 func TestInteractivePlatform_ModelCardActionReturnsCardUpdate(t *testing.T) {
 	platformAny, err := New(map[string]any{"app_id": "cli_xxx", "app_secret": "secret", "enable_feishu_card": true})
 	if err != nil {

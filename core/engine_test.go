@@ -3241,6 +3241,54 @@ func TestCmdDelete_NoArgsOnCardPlatformShowsDeleteModeCard(t *testing.T) {
 	}
 }
 
+func TestCmdDelete_WithArgOnCardPlatformDeletesExactSession(t *testing.T) {
+	p := &stubCardPlatform{stubPlatformEngine: stubPlatformEngine{n: "feishu"}}
+	agent := &stubDeleteAgent{stubListAgent: stubListAgent{sessions: []AgentSessionInfo{
+		{ID: "session-1", Summary: "One"},
+		{ID: "session-2", Summary: "Two"},
+	}}}
+	e := NewEngine("test", agent, []Platform{p}, "", LangEnglish)
+	msg := &Message{SessionKey: "feishu:user1", ReplyCtx: "ctx"}
+
+	e.cmdDelete(p, msg, []string{"1"})
+
+	if got, want := strings.Join(agent.deleted, ","), "session-1"; got != want {
+		t.Fatalf("deleted = %q, want %q", got, want)
+	}
+	if len(p.repliedCards) != 0 || len(p.sentCards) != 0 {
+		t.Fatalf("text /delete 1 should not enter card delete mode, repliedCards=%d sentCards=%d", len(p.repliedCards), len(p.sentCards))
+	}
+}
+
+func TestHandleCardNav_DeleteOpensDeleteModeCard(t *testing.T) {
+	p := &stubCardPlatform{stubPlatformEngine: stubPlatformEngine{n: "feishu"}}
+	agent := &stubDeleteAgent{stubListAgent: stubListAgent{sessions: []AgentSessionInfo{
+		{ID: "session-1", Summary: "One"},
+		{ID: "session-2", Summary: "Two"},
+	}}}
+	e := NewEngine("test", agent, []Platform{p}, "", LangEnglish)
+	sessionKey := "feishu:user1"
+
+	card := e.handleCardNav("nav:/delete", sessionKey)
+
+	if card == nil {
+		t.Fatal("expected delete-mode card from help navigation")
+	}
+	if got := countCardActionValues(card, "act:/delete-mode toggle "); got != 2 {
+		t.Fatalf("toggle action count = %d, want 2", got)
+	}
+	if _, ok := findCardAction(card, "act:/delete-mode cancel"); !ok {
+		t.Fatal("expected delete mode cancel action")
+	}
+	dm := e.getDeleteModeState(sessionKey)
+	if dm == nil || dm.phase != "select" {
+		t.Fatalf("delete mode state = %#v, want select phase", dm)
+	}
+	if len(p.repliedCards) != 0 || len(p.sentCards) != 0 {
+		t.Fatalf("card nav should only return an update card, repliedCards=%d sentCards=%d", len(p.repliedCards), len(p.sentCards))
+	}
+}
+
 func TestDeleteMode_ToggleSelectionReturnsUpdatedCard(t *testing.T) {
 	p := &stubCardPlatform{stubPlatformEngine: stubPlatformEngine{n: "feishu"}}
 	agent := &stubDeleteAgent{stubListAgent: stubListAgent{sessions: []AgentSessionInfo{
@@ -3598,6 +3646,95 @@ func TestCmdProvider_UsesLegacyTextOnPlatformWithoutCardSupport(t *testing.T) {
 	}
 }
 
+func TestCmdProvider_SwitchKeepsSessionIDAndDoesNotSaveGlobalDefault(t *testing.T) {
+	p := &stubPlatformEngine{n: "plain"}
+	agent := &stubModelModeAgent{
+		model:           "gpt-4.1-mini",
+		reasoningEffort: "medium",
+		providers: []ProviderConfig{
+			{Name: "openai", Model: "gpt-4.1-mini"},
+			{Name: "azure", Model: "gpt-4.1"},
+		},
+		active: "openai",
+	}
+	e := NewEngine("test", agent, []Platform{p}, "", LangEnglish)
+	var saveCalled bool
+	e.SetProviderSaveFunc(func(providerName string) error {
+		saveCalled = true
+		return nil
+	})
+
+	msg := &Message{SessionKey: "test:user1", ReplyCtx: "ctx"}
+	s := e.sessions.GetOrCreateActive(msg.SessionKey)
+	s.SetAgentSessionID("existing-session", "test")
+	s.AddHistory("user", "keep me")
+
+	e.cmdProvider(p, msg, []string{"switch", "azure"})
+
+	if got := agent.GetActiveProvider(); got == nil || got.Name != "azure" {
+		t.Fatalf("active provider = %#v, want azure", got)
+	}
+	if saveCalled {
+		t.Fatal("session-level provider switch should not save the global provider default")
+	}
+	if s.GetAgentSessionID() != "existing-session" {
+		t.Fatalf("AgentSessionID = %q, want preserved", s.GetAgentSessionID())
+	}
+	if len(s.History) != 1 {
+		t.Fatalf("history length = %d, want preserved", len(s.History))
+	}
+	provider, model, reasoning, initialized := s.GetProfile()
+	if !initialized || provider != "azure" || model != "gpt-4.1-mini" || reasoning != "medium" {
+		t.Fatalf("session profile = initialized:%v provider:%q model:%q reasoning:%q, want azure/gpt-4.1-mini/medium", initialized, provider, model, reasoning)
+	}
+	if len(p.sent) != 1 || !strings.Contains(p.sent[0], "Provider switched to **azure**.") {
+		t.Fatalf("sent = %v, want provider switched message", p.sent)
+	}
+}
+
+func TestCmdProvider_ClearKeepsSessionIDAndDoesNotSaveGlobalDefault(t *testing.T) {
+	p := &stubPlatformEngine{n: "plain"}
+	agent := &stubModelModeAgent{
+		model:           "gpt-4.1-mini",
+		reasoningEffort: "medium",
+		providers:       []ProviderConfig{{Name: "openai", Model: "gpt-4.1-mini"}},
+		active:          "openai",
+	}
+	e := NewEngine("test", agent, []Platform{p}, "", LangEnglish)
+	var saveCalled bool
+	e.SetProviderSaveFunc(func(providerName string) error {
+		saveCalled = true
+		return nil
+	})
+
+	msg := &Message{SessionKey: "test:user1", ReplyCtx: "ctx"}
+	s := e.sessions.GetOrCreateActive(msg.SessionKey)
+	s.SetAgentSessionID("existing-session", "test")
+	s.AddHistory("user", "keep me")
+
+	e.cmdProvider(p, msg, []string{"clear"})
+
+	if got := agent.GetActiveProvider(); got != nil {
+		t.Fatalf("active provider = %#v, want cleared", got)
+	}
+	if saveCalled {
+		t.Fatal("session-level provider clear should not save the global provider default")
+	}
+	if s.GetAgentSessionID() != "existing-session" {
+		t.Fatalf("AgentSessionID = %q, want preserved", s.GetAgentSessionID())
+	}
+	if len(s.History) != 1 {
+		t.Fatalf("history length = %d, want preserved", len(s.History))
+	}
+	provider, model, reasoning, initialized := s.GetProfile()
+	if !initialized || provider != "" || model != "gpt-4.1-mini" || reasoning != "medium" {
+		t.Fatalf("session profile = initialized:%v provider:%q model:%q reasoning:%q, want cleared/gpt-4.1-mini/medium", initialized, provider, model, reasoning)
+	}
+	if len(p.sent) != 1 || !strings.Contains(p.sent[0], "Provider cleared.") {
+		t.Fatalf("sent = %v, want provider cleared message", p.sent)
+	}
+}
+
 func TestCmdModel_UsesInlineButtonsOnButtonOnlyPlatform(t *testing.T) {
 	p := &stubInlineButtonPlatform{stubPlatformEngine: stubPlatformEngine{n: "inline-only"}}
 	agent := &stubModelModeAgent{}
@@ -3613,7 +3750,7 @@ func TestCmdModel_UsesInlineButtonsOnButtonOnlyPlatform(t *testing.T) {
 	}
 }
 
-func TestCmdModel_UpdatesActiveProviderModel(t *testing.T) {
+func TestCmdModel_UpdatesSessionModelWithoutSavingGlobalProviderModel(t *testing.T) {
 	p := &stubPlatformEngine{n: "plain"}
 	agent := &stubModelModeAgent{
 		model: "gpt-4.1-mini",
@@ -3627,16 +3764,16 @@ func TestCmdModel_UpdatesActiveProviderModel(t *testing.T) {
 		active: "openai",
 	}
 	e := NewEngine("test", agent, []Platform{p}, "", LangEnglish)
-	var savedProvider, savedModel string
+	var saveCalled bool
 	e.SetProviderModelSaveFunc(func(providerName, model string) error {
-		savedProvider = providerName
-		savedModel = model
+		saveCalled = true
 		return nil
 	})
 	msg := &Message{SessionKey: "test:user1", ReplyCtx: "ctx"}
 
 	s := e.sessions.GetOrCreateActive(msg.SessionKey)
 	s.SetAgentSessionID("existing-session", "test")
+	s.AddHistory("user", "keep me")
 
 	e.cmdModel(p, msg, []string{"switch", "gpt"})
 
@@ -3649,11 +3786,18 @@ func TestCmdModel_UpdatesActiveProviderModel(t *testing.T) {
 	if got := agent.GetModel(); got != "gpt-4.1" {
 		t.Fatalf("GetModel() = %q, want gpt-4.1", got)
 	}
-	if savedProvider != "openai" || savedModel != "gpt-4.1" {
-		t.Fatalf("saved provider/model = %q/%q, want openai/gpt-4.1", savedProvider, savedModel)
+	if saveCalled {
+		t.Fatal("session-level model switch should not save the global provider model")
 	}
 	if active := e.sessions.GetOrCreateActive(msg.SessionKey); active.AgentSessionID != "existing-session" {
 		t.Fatalf("session id = %q, want preserved after model switch", active.AgentSessionID)
+	}
+	if active := e.sessions.GetOrCreateActive(msg.SessionKey); len(active.History) != 1 {
+		t.Fatalf("history length = %d, want preserved after model switch", len(active.History))
+	}
+	provider, model, _, initialized := e.sessions.GetOrCreateActive(msg.SessionKey).GetProfile()
+	if !initialized || provider != "openai" || model != "gpt-4.1" {
+		t.Fatalf("session profile = initialized:%v provider:%q model:%q, want openai/gpt-4.1", initialized, provider, model)
 	}
 }
 
@@ -3715,7 +3859,7 @@ func TestCmdModel_LegacySyntaxStillWorks(t *testing.T) {
 	}
 }
 
-func TestCmdModel_SavesModelWhenNoActiveProvider(t *testing.T) {
+func TestCmdModel_UpdatesSessionModelWithoutSavingGlobalDefault(t *testing.T) {
 	p := &stubPlatformEngine{n: "plain"}
 	agent := &stubModelModeAgent{
 		model: "gpt-4.1-mini",
@@ -3729,9 +3873,9 @@ func TestCmdModel_SavesModelWhenNoActiveProvider(t *testing.T) {
 	}
 	e := NewEngine("test", agent, []Platform{p}, "", LangEnglish)
 
-	var savedModel string
+	var saveCalled bool
 	e.SetModelSaveFunc(func(model string) error {
-		savedModel = model
+		saveCalled = true
 		return nil
 	})
 
@@ -3741,12 +3885,16 @@ func TestCmdModel_SavesModelWhenNoActiveProvider(t *testing.T) {
 	if agent.model != "gpt-4.1" {
 		t.Fatalf("agent model = %q, want gpt-4.1", agent.model)
 	}
-	if savedModel != "gpt-4.1" {
-		t.Fatalf("saved model = %q, want gpt-4.1", savedModel)
+	if saveCalled {
+		t.Fatal("session-level model switch should not save the global model default")
+	}
+	_, model, _, initialized := e.sessions.GetOrCreateActive(msg.SessionKey).GetProfile()
+	if !initialized || model != "gpt-4.1" {
+		t.Fatalf("session profile model = initialized:%v model:%q, want gpt-4.1", initialized, model)
 	}
 }
 
-func TestCmdModel_DoesNotClaimSuccessWhenModelSaveFails(t *testing.T) {
+func TestCmdModel_SessionSwitchDoesNotUseGlobalModelSaveFunc(t *testing.T) {
 	p := &stubPlatformEngine{n: "plain"}
 	agent := &stubModelModeAgent{
 		model: "gpt-4.1-mini",
@@ -3759,7 +3907,9 @@ func TestCmdModel_DoesNotClaimSuccessWhenModelSaveFails(t *testing.T) {
 		},
 	}
 	e := NewEngine("test", agent, []Platform{p}, "", LangEnglish)
+	var saveCalled bool
 	e.SetModelSaveFunc(func(model string) error {
+		saveCalled = true
 		return errors.New("disk full")
 	})
 
@@ -3770,21 +3920,24 @@ func TestCmdModel_DoesNotClaimSuccessWhenModelSaveFails(t *testing.T) {
 
 	e.cmdModel(p, msg, []string{"switch", "gpt"})
 
-	if agent.model != "gpt-4.1-mini" {
-		t.Fatalf("agent model = %q, want unchanged gpt-4.1-mini", agent.model)
+	if agent.model != "gpt-4.1" {
+		t.Fatalf("agent model = %q, want gpt-4.1", agent.model)
+	}
+	if saveCalled {
+		t.Fatal("session-level model switch should not call the global model save function")
 	}
 	if active := e.sessions.GetOrCreateActive(msg.SessionKey); active.AgentSessionID != "existing-session" {
-		t.Fatalf("session id = %q, want existing-session after failure", active.AgentSessionID)
+		t.Fatalf("session id = %q, want existing-session after model switch", active.AgentSessionID)
 	}
 	if active := e.sessions.GetOrCreateActive(msg.SessionKey); len(active.History) != 1 {
-		t.Fatalf("history length = %d, want 1 after failure", len(active.History))
+		t.Fatalf("history length = %d, want 1 after model switch", len(active.History))
 	}
 	sent := p.getSent()
 	if len(sent) != 1 {
 		t.Fatalf("sent messages = %d, want 1", len(sent))
 	}
-	if !strings.Contains(sent[0], "Failed to change model") {
-		t.Fatalf("reply = %q, want model change failure message", sent[0])
+	if !strings.Contains(sent[0], "Model switched to `gpt-4.1`.") {
+		t.Fatalf("reply = %q, want model changed message", sent[0])
 	}
 }
 
@@ -3829,7 +3982,7 @@ func TestCmdModel_MultiWorkspaceUsesWorkspaceAgentAndSessions(t *testing.T) {
 	}
 }
 
-func TestCmdModel_MultiWorkspaceSwitchDoesNotMutateProviderModel(t *testing.T) {
+func TestCmdModel_MultiWorkspaceSwitchUpdatesRuntimeProviderModelOnly(t *testing.T) {
 	p := &stubPlatformEngine{n: "plain"}
 	globalAgent := &stubModelModeAgent{model: "gpt-4.1-mini"}
 	e := NewEngine("test", globalAgent, []Platform{p}, "", LangEnglish)
@@ -3862,8 +4015,12 @@ func TestCmdModel_MultiWorkspaceSwitchDoesNotMutateProviderModel(t *testing.T) {
 	if wsAgent.model != "gpt-4.1" {
 		t.Fatalf("workspace agent model = %q, want gpt-4.1", wsAgent.model)
 	}
-	if got := wsAgent.GetActiveProvider(); got == nil || got.Model != "gpt-4.1-mini" {
-		t.Fatalf("workspace active provider = %#v, want unchanged model gpt-4.1-mini", got)
+	if got := wsAgent.GetActiveProvider(); got == nil || got.Model != "gpt-4.1" {
+		t.Fatalf("workspace active provider = %#v, want runtime model gpt-4.1", got)
+	}
+	_, model, _, initialized := ws.sessions.GetOrCreateActive(msg.SessionKey).GetProfile()
+	if !initialized || model != "gpt-4.1" {
+		t.Fatalf("workspace session profile model = initialized:%v model:%q, want gpt-4.1", initialized, model)
 	}
 }
 
@@ -4489,7 +4646,7 @@ func TestCmdReasoning_UsesInlineButtonsOnButtonOnlyPlatform(t *testing.T) {
 	}
 }
 
-func TestCmdReasoning_SwitchesEffortAndResetsSession(t *testing.T) {
+func TestCmdReasoning_SwitchesEffortAndKeepsSessionID(t *testing.T) {
 	p := &stubPlatformEngine{n: "plain"}
 	agent := &stubModelModeAgent{}
 	e := NewEngine("test", agent, []Platform{p}, "", LangEnglish)
@@ -4504,11 +4661,15 @@ func TestCmdReasoning_SwitchesEffortAndResetsSession(t *testing.T) {
 	if agent.reasoningEffort != "high" {
 		t.Fatalf("reasoning effort = %q, want high", agent.reasoningEffort)
 	}
-	if s.GetAgentSessionID() != "" {
-		t.Fatalf("AgentSessionID = %q, want cleared", s.GetAgentSessionID())
+	if s.GetAgentSessionID() != "existing-session" {
+		t.Fatalf("AgentSessionID = %q, want preserved", s.GetAgentSessionID())
 	}
-	if len(s.History) != 0 {
-		t.Fatalf("history length = %d, want 0", len(s.History))
+	if len(s.History) != 1 {
+		t.Fatalf("history length = %d, want preserved", len(s.History))
+	}
+	_, _, reasoning, initialized := s.GetProfile()
+	if !initialized || reasoning != "high" {
+		t.Fatalf("session profile reasoning = initialized:%v reasoning:%q, want high", initialized, reasoning)
 	}
 	if len(p.sent) != 1 || !strings.Contains(p.sent[0], "Reasoning effort switched to `high`") {
 		t.Fatalf("sent = %v, want reasoning changed message", p.sent)
@@ -5137,6 +5298,12 @@ func TestRenderHelpCard_DefaultsToSessionTab(t *testing.T) {
 	}
 	if !strings.Contains(text, "**/new**") {
 		t.Fatalf("default help text = %q, want session commands", text)
+	}
+	if _, ok := findCardAction(card, "nav:/delete"); !ok {
+		t.Fatal("expected help /delete to navigate in-place")
+	}
+	if _, ok := findCardAction(card, "cmd:/delete"); ok {
+		t.Fatal("help /delete should not dispatch a text command")
 	}
 	if strings.Contains(text, "**Session Management**") {
 		t.Fatalf("default help text = %q, should not repeat tab title in body", text)
@@ -6191,6 +6358,58 @@ func (a *stubStartSessionAgent) ListSessions(_ context.Context) ([]AgentSessionI
 }
 func (a *stubStartSessionAgent) Stop() error { return nil }
 
+type profileStartAgent struct {
+	stubModelModeAgent
+	startProfiles []agentProfile
+	startMu       sync.Mutex
+}
+
+func (a *profileStartAgent) StartSession(_ context.Context, sessionID string) (AgentSession, error) {
+	profile := agentProfile{Model: a.GetModel(), ReasoningEffort: a.GetReasoningEffort()}
+	if active := a.GetActiveProvider(); active != nil {
+		profile.Provider = active.Name
+	}
+	a.startMu.Lock()
+	a.startProfiles = append(a.startProfiles, profile)
+	a.startMu.Unlock()
+	return &stubAgentSession{}, nil
+}
+
+func (a *profileStartAgent) firstStartProfile() (agentProfile, bool) {
+	a.startMu.Lock()
+	defer a.startMu.Unlock()
+	if len(a.startProfiles) == 0 {
+		return agentProfile{}, false
+	}
+	return a.startProfiles[0], true
+}
+
+func TestSessionProfile_AppliedBeforeStartSession(t *testing.T) {
+	agent := &profileStartAgent{stubModelModeAgent: stubModelModeAgent{
+		model:           "default-model",
+		reasoningEffort: "low",
+		providers:       []ProviderConfig{{Name: "openai", Model: "default-model"}, {Name: "azure", Model: "azure-default"}},
+		active:          "openai",
+	}}
+	e := NewEngine("test", agent, []Platform{&stubPlatformEngine{n: "test"}}, "", LangEnglish)
+	sessionKey := "test:user1"
+	session := e.sessions.GetOrCreateActive(sessionKey)
+	session.SetProfile("azure", "session-model", "high")
+
+	state := e.getOrCreateInteractiveStateWith(sessionKey, &stubPlatformEngine{n: "test"}, "ctx", session, e.sessions, nil, "")
+	if state.agentSession == nil {
+		t.Fatal("expected agent session to start")
+	}
+
+	profile, ok := agent.firstStartProfile()
+	if !ok {
+		t.Fatal("StartSession was not called")
+	}
+	if profile.Provider != "azure" || profile.Model != "session-model" || profile.ReasoningEffort != "high" {
+		t.Fatalf("start profile = %#v, want azure/session-model/high", profile)
+	}
+}
+
 func TestResumeFailureFallbackToFreshSession(t *testing.T) {
 	agent := &stubStartSessionAgent{
 		failIDs: map[string]error{
@@ -7048,6 +7267,10 @@ func TestHandleCardNav_ModelSwitchesAndRefreshesCard(t *testing.T) {
 	if agent.model != "new-model" {
 		t.Fatalf("model = %q, want new-model", agent.model)
 	}
+	_, model, _, initialized := e.sessions.GetOrCreateActive(sessionKey).GetProfile()
+	if !initialized || model != "new-model" {
+		t.Fatalf("session profile model = initialized:%v model:%q, want new-model", initialized, model)
+	}
 	if refreshed := p.getRefreshedCards(); len(refreshed) != 0 {
 		t.Fatalf("unexpected async refreshed cards: %d", len(refreshed))
 	}
@@ -7099,6 +7322,10 @@ func TestHandleCardNav_ModelUsesWorkspaceContext(t *testing.T) {
 	if got := ws.sessions.GetOrCreateActive(sessionKey).AgentSessionID; got != "workspace-session" {
 		t.Fatalf("workspace session id = %q, want preserved", got)
 	}
+	_, model, _, initialized := ws.sessions.GetOrCreateActive(sessionKey).GetProfile()
+	if !initialized || model != "gpt-4.1" {
+		t.Fatalf("workspace session profile model = initialized:%v model:%q, want gpt-4.1", initialized, model)
+	}
 	if got := e.sessions.GetOrCreateActive(sessionKey).AgentSessionID; got != "global-session" {
 		t.Fatalf("global session id = %q, want untouched", got)
 	}
@@ -7107,22 +7334,95 @@ func TestHandleCardNav_ModelUsesWorkspaceContext(t *testing.T) {
 	}
 }
 
-func TestHandleCardNav_ModelSwitchFailureRefreshesCard(t *testing.T) {
+func TestHandleCardNav_ModelInvalidActionReturnsModelCard(t *testing.T) {
 	p := &stubCardPlatform{stubPlatformEngine: stubPlatformEngine{n: "feishu"}}
-	agent := &stubModelModeAgent{model: "old"}
+	agent := &stubStrictModelAgent{stubModelModeAgent: stubModelModeAgent{model: "old"}}
 	e := NewEngine("test", agent, []Platform{p}, "", LangEnglish)
-	e.modelSaveFunc = func(string) error { return errors.New("save failed") }
 
 	sessionKey := "feishu:channel1:user1"
-	card := e.handleCardNav("act:/model broken-model", sessionKey)
+	card := e.handleCardNav("act:/model switch", sessionKey)
 	if card == nil {
-		t.Fatal("expected immediate failure card")
+		t.Fatal("expected model card")
 	}
-	if text := card.RenderText(); !strings.Contains(text, "Failed to switch model: save model: save failed") {
-		t.Fatalf("failure card = %q", text)
+	if text := card.RenderText(); !strings.Contains(text, "Current model: old") {
+		t.Fatalf("model card = %q", text)
 	}
 	if refreshed := p.getRefreshedCards(); len(refreshed) != 0 {
 		t.Fatalf("unexpected async refreshed cards: %d", len(refreshed))
+	}
+}
+
+func TestHandleCardNav_ReasoningWritesSessionProfile(t *testing.T) {
+	p := &stubCardPlatform{stubPlatformEngine: stubPlatformEngine{n: "feishu"}}
+	agent := &stubModelModeAgent{reasoningEffort: "low"}
+	e := NewEngine("test", agent, []Platform{p}, "", LangEnglish)
+
+	sessionKey := "feishu:channel1:user1"
+	s := e.sessions.GetOrCreateActive(sessionKey)
+	s.SetAgentSessionID("existing-session", "test")
+	s.AddHistory("user", "keep me")
+
+	card := e.handleCardNav("act:/reasoning 3", sessionKey)
+	if card == nil {
+		t.Fatal("expected reasoning card")
+	}
+	if text := card.RenderText(); !strings.Contains(text, "Current reasoning effort: high") {
+		t.Fatalf("reasoning card = %q, want high", text)
+	}
+	if agent.reasoningEffort != "high" {
+		t.Fatalf("reasoning effort = %q, want high", agent.reasoningEffort)
+	}
+	if s.GetAgentSessionID() != "existing-session" {
+		t.Fatalf("AgentSessionID = %q, want preserved", s.GetAgentSessionID())
+	}
+	if len(s.History) != 1 {
+		t.Fatalf("history length = %d, want preserved", len(s.History))
+	}
+	_, _, reasoning, initialized := s.GetProfile()
+	if !initialized || reasoning != "high" {
+		t.Fatalf("session profile reasoning = initialized:%v reasoning:%q, want high", initialized, reasoning)
+	}
+}
+
+func TestHandleCardNav_ProviderSwitchPersistsProviderAndCurrentModel(t *testing.T) {
+	p := &stubCardPlatform{stubPlatformEngine: stubPlatformEngine{n: "feishu"}}
+	agent := &stubModelModeAgent{
+		model:           "gpt-4.1-mini",
+		reasoningEffort: "medium",
+		providers:       []ProviderConfig{{Name: "openai", Model: "gpt-4.1-mini"}, {Name: "azure", Model: "gpt-4.1"}},
+		active:          "openai",
+	}
+	e := NewEngine("test", agent, []Platform{p}, "", LangEnglish)
+	var saveCalled bool
+	e.SetProviderSaveFunc(func(providerName string) error {
+		saveCalled = true
+		return nil
+	})
+
+	sessionKey := "feishu:channel1:user1"
+	s := e.sessions.GetOrCreateActive(sessionKey)
+	s.SetAgentSessionID("existing-session", "test")
+	s.AddHistory("user", "keep me")
+
+	card := e.handleCardNav("act:/provider azure", sessionKey)
+	if card == nil {
+		t.Fatal("expected provider card")
+	}
+	if text := card.RenderText(); !strings.Contains(text, "Active provider: **azure**") {
+		t.Fatalf("provider card = %q, want azure", text)
+	}
+	if saveCalled {
+		t.Fatal("card provider switch should not save the global provider default")
+	}
+	if s.GetAgentSessionID() != "existing-session" {
+		t.Fatalf("AgentSessionID = %q, want preserved", s.GetAgentSessionID())
+	}
+	if len(s.History) != 1 {
+		t.Fatalf("history length = %d, want preserved", len(s.History))
+	}
+	provider, model, reasoning, initialized := s.GetProfile()
+	if !initialized || provider != "azure" || model != "gpt-4.1-mini" || reasoning != "medium" {
+		t.Fatalf("session profile = initialized:%v provider:%q model:%q reasoning:%q, want azure/gpt-4.1-mini/medium", initialized, provider, model, reasoning)
 	}
 }
 

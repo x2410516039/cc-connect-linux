@@ -1,6 +1,9 @@
 package core
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestI18n_DefaultLanguage(t *testing.T) {
 	i := NewI18n(LangEnglish)
@@ -46,6 +49,37 @@ func TestI18n_Tf(t *testing.T) {
 	}
 }
 
+func TestI18n_ProfileSwitchSuccessMessagesAreSessionScoped(t *testing.T) {
+	cases := []struct {
+		key  MsgKey
+		args []any
+	}{
+		{MsgProviderSwitched, []any{"openai"}},
+		{MsgProviderCleared, nil},
+		{MsgModelChanged, []any{"gpt-5.4"}},
+		{MsgReasoningChanged, []any{"high"}},
+	}
+	for _, lang := range []Language{LangEnglish, LangChinese, LangTraditionalChinese, LangJapanese, LangSpanish} {
+		i := NewI18n(lang)
+		for _, tc := range cases {
+			got := i.Tf(tc.key, tc.args...)
+			for _, forbidden := range []string{"New sessions", "new sessions", "新会话", "新會話", "新しいセッション", "nuevas sesiones"} {
+				if strings.Contains(got, forbidden) {
+					t.Fatalf("%s/%s = %q, must not describe future new sessions", lang, tc.key, got)
+				}
+			}
+		}
+	}
+
+	i := NewI18n(LangChinese)
+	if got := i.Tf(MsgModelChanged, "gpt-5.4"); got != "已更改为 gpt-5.4" {
+		t.Fatalf("Chinese model changed message = %q, want 已更改为 gpt-5.4", got)
+	}
+	if got := i.Tf(MsgReasoningChanged, "high"); got != "已更改为 high" {
+		t.Fatalf("Chinese reasoning changed message = %q, want 已更改为 high", got)
+	}
+}
+
 func TestI18n_AllKeysHaveEnglish(t *testing.T) {
 	for key, langs := range messages {
 		if _, ok := langs[LangEnglish]; !ok {
@@ -56,7 +90,7 @@ func TestI18n_AllKeysHaveEnglish(t *testing.T) {
 
 func TestDetectLanguage(t *testing.T) {
 	tests := []struct {
-		text    string
+		text     string
 		wantLang Language
 	}{
 		// Japanese Hiragana
